@@ -1,0 +1,33 @@
+
+# Entornos virtuales
+.venv/
+venv/
+env/
+
+# Archivos temporales de Python
+__pycache__/
+*.py[cod]
+*.pyo
+
+# PyInstaller
+build/
+dist/
+*.spec
+
+# Archivos de PyCharm
+.idea/
+
+# Archivos del sistema
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Archivos generados por la aplicación
+notas_generadas/
+note_counter.json
+
+# Archivos PDF de pruebas y documentos privados
+*.pdf
+
+# Logs
+*.log
