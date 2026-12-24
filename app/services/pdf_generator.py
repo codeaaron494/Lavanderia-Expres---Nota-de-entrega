@@ -36,12 +36,12 @@ BORDER = colors.HexColor("#DCE5ED")
 
 BUSINESS_NAME = "LAVANDERÍA EXPRÉS"
 BUSINESS_SLOGAN = "Cuidamos tus prendas"
-BUSINESS_ADDRESS = "Cal. Corot 177, San Borja"
+BUSINESS_ADDRESS = "Av. Principal 123, Lima"
 BUSINESS_HOURS = "Lun–Dom: 8am – 8pm"
-BUSINESS_PHONE = "904 595 675"
+BUSINESS_PHONE = "900 000 000"
 WHATSAPP_LABEL = "Pedidos y delivery"
 PAYMENT_LABEL = f"Yape / Plin · {BUSINESS_PHONE}"
-PAYMENT_HOLDER = "Titular: Aaron Sal y Rosas"
+PAYMENT_HOLDER = "Titular: Demo"
 CONTACTLESS_LABEL = "Tarjeta Sin Contacto - izipay"
 
 RESOURCE_EXTENSIONS = (".png", ".jpg", ".webp")
