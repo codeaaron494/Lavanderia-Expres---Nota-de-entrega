@@ -1,18 +1,36 @@
 
+import argparse
+from decimal import Decimal
+from pathlib import Path
+
 from app.services.pdf_reader import extract_pdf_text
 from app.services.pdf_parser import extract_receipt_data
 
-from decimal import Decimal
 
+def main():
+    parser = argparse.ArgumentParser(
+        description="Prueba de lectura y extracción de datos de una boleta."
+    )
 
-pdf_path = r"C:/Users/arons/Downloads/PDF-BOLETAEB01-24610610137691.pdf"
+    parser.add_argument(
+        "pdf",
+        type=Path,
+        help="Ruta del archivo PDF que se desea procesar."
+    )
 
-try:
+    args = parser.parse_args()
+    pdf_path = args.pdf.resolve()
+
+    if not pdf_path.is_file():
+        raise FileNotFoundError(
+            f"No se encontró el archivo PDF: {pdf_path}"
+        )
+
     text = extract_pdf_text(pdf_path)
 
     receipt = extract_receipt_data(
         text,
-        source_file=pdf_path
+        source_file=str(pdf_path)
     )
 
     print("\n========== BOLETA ==========")
@@ -43,7 +61,6 @@ try:
     print(f"Total SUNAT: S/ {receipt.total}")
     print(f"¿Contiene lavado al kilo?: {receipt.has_weight_service}")
 
-    # Comprobar integridad de los importes
     items_valid = all(
         item.quantity > 0
         and item.unit_price >= 0
@@ -52,7 +69,7 @@ try:
     )
 
     amounts_valid = (
-            subtotal + receipt.rounding == receipt.total
+        subtotal + receipt.rounding == receipt.total
     )
 
     if not receipt.items:
@@ -70,5 +87,10 @@ try:
         if not amounts_valid:
             print("- Los importes no coinciden con el total.")
 
-except Exception as error:
-    print(f"\nERROR AL PROCESAR: {error}")
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Exception as error:
+        print(f"\nERROR AL PROCESAR: {error}")
+        raise SystemExit(1)

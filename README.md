@@ -19,7 +19,7 @@ El sistema permite importar varias boletas, extraer automáticamente su informac
 - **Nombres automatizados:** generación de nombres de archivo organizados por cliente, fecha y número de boleta.
 - **Control de duplicados:** prevención de la sobrescritura de notas existentes.
 - **Procesamiento múltiple:** generación de notas para varias boletas seleccionadas.
-- **Interfaz gráfica:** navegación sencilla mediante una aplicación de escritorio.
+- **Interfaz gráfica:** navegación mediante una aplicación de escritorio desarrollada con PySide6.
 
 ## 🛠️ Tecnologías utilizadas
 
@@ -27,11 +27,11 @@ El sistema permite importar varias boletas, extraer automáticamente su informac
 |---|---|
 | Python | Lenguaje de programación |
 | PySide6 | Interfaz gráfica de escritorio |
-| PyMuPDF | Lectura y extracción de texto de PDF |
+| PyMuPDF | Lectura y extracción de información de PDF |
 | ReportLab | Generación de documentos PDF |
-| Pillow | Procesamiento de imágenes e iconos |
+| Pillow | Procesamiento de imágenes |
 | PyInstaller | Empaquetado de la aplicación para Windows |
-| Git y GitHub | Control de versiones y almacenamiento del código |
+| Git y GitHub | Control de versiones y alojamiento del código |
 
 ## 📁 Estructura del proyecto
 
@@ -58,38 +58,44 @@ LavanderiaExpress/
 │       ├── import_view.py
 │       └── main_window.py
 │
+├── tests/
+│   └── resultados/
+│
 ├── main.py
 ├── requirements.txt
-├── crear_icono.py
+├── requirements-build.txt
 ├── test_generator.py
 ├── test_parser.py
 ├── test_paths.py
-└── .gitignore
+├── .gitignore
+└── README.md
 ```
+
+**Nota:** `tests/resultados/` se utiliza para almacenar los PDF generados durante las pruebas. Los archivos de resultados no forman parte del código fuente publicado.
 
 ## ⚙️ Instalación y ejecución
 
 ### Requisitos
 
 - Windows 10 u 11.
-- Python instalado.
+- Python compatible con las versiones de las dependencias especificadas.
 - Git instalado.
 
 ### 1. Clonar el repositorio
 
-```bash
+```powershell
 git clone https://github.com/codeaaron494/Lavanderia-Expres---Nota-de-entrega.git
 ```
 
 ### 2. Ingresar al proyecto
 
-```bash
+```powershell
 cd Lavanderia-Expres---Nota-de-entrega
 ```
 
 ### 3. Crear un entorno virtual
 
-```bash
+```powershell
 python -m venv .venv
 ```
 
@@ -101,15 +107,21 @@ En PowerShell:
 .\.venv\Scripts\Activate.ps1
 ```
 
-### 5. Instalar dependencias
+### 5. Actualizar pip
 
-```bash
+```powershell
+python -m pip install --upgrade pip
+```
+
+### 6. Instalar las dependencias
+
+```powershell
 python -m pip install -r requirements.txt
 ```
 
-### 6. Ejecutar la aplicación
+### 7. Ejecutar la aplicación
 
-```bash
+```powershell
 python main.py
 ```
 
@@ -131,44 +143,75 @@ Las notas de entrega son documentos complementarios y **no sustituyen los compro
 
 ## 📂 Almacenamiento de documentos
 
-La aplicación utiliza las carpetas predeterminadas de Windows:
+La aplicación utiliza las siguientes ubicaciones predeterminadas de Windows:
 
 | Recurso | Ubicación |
 |---|---|
-| Importación de boletas | Descargas |
+| Importación de boletas | Carpeta Descargas |
 | Notas generadas | Documentos/LavanderiaExpress/notas_generadas |
 | Numeración correlativa | Documentos/LavanderiaExpress/note_counter.json |
 
 Los archivos originales de las boletas se mantienen separados de las notas generadas.
 
+## 🧪 Pruebas
+
+El proyecto incluye scripts independientes para verificar la extracción de información y la generación de notas de entrega.
+
+Los scripts reciben la ruta del PDF que se desea procesar.
+
+### Prueba del lector y parser
+
+```powershell
+python test_parser.py "RUTA_DEL_ARCHIVO.pdf"
+```
+
+### Prueba del generador de notas
+
+```powershell
+python test_generator.py "RUTA_DEL_ARCHIVO.pdf"
+```
+
+Los documentos generados durante esta prueba se guardan en:
+
+```text
+tests/resultados/
+```
+
+Estas pruebas utilizan un número de nota de prueba y no modifican la numeración correlativa de producción.
+
 ## 📦 Generación del ejecutable
 
-Para crear una versión ejecutable para Windows se utiliza PyInstaller:
+Para generar una versión ejecutable para Windows se utiliza PyInstaller.
+
+### 1. Instalar las dependencias de compilación
+
+```powershell
+python -m pip install -r requirements-build.txt
+```
+
+### 2. Generar el ejecutable
 
 ```powershell
 python -m PyInstaller --noconfirm --clean --onefile --windowed --name LavanderiaExpress --icon "app/resources/lavanderia.ico" --add-data "app/resources/logo_lavanderia.webp;app/resources" main.py
 ```
 
-El ejecutable se encontrará en:
+### 3. Ubicación del ejecutable
+
+Una vez finalizado el proceso, el archivo estará disponible en:
 
 ```text
 dist/LavanderiaExpress.exe
 ```
 
-## 🧪 Pruebas
-
-El proyecto cuenta con scripts independientes para verificar:
-
-- Extracción de información de boletas.
-- Lectura y procesamiento de documentos PDF.
-- Generación de notas de entrega.
-- Configuración de las rutas de importación y exportación.
+El ejecutable incorpora el icono de Lavandería Exprés y el recurso gráfico utilizado para generar las notas PDF.
 
 ## 🔒 Privacidad y seguridad
 
 Los documentos de los clientes, las boletas originales y las notas de entrega generadas no deben publicarse en el repositorio.
 
-El archivo `.gitignore` excluye los entornos virtuales, archivos temporales, documentos PDF y otros archivos locales que no forman parte del código fuente.
+El archivo `.gitignore` excluye los entornos virtuales, archivos temporales, documentos PDF, resultados de pruebas y otros archivos locales que no forman parte del código fuente.
+
+Se recomienda utilizar comprobantes ficticios o anonimizados al compartir ejemplos y realizar pruebas públicas.
 
 ## 🚀 Estado del proyecto
 
@@ -180,5 +223,6 @@ El proyecto continúa en desarrollo y podrá incorporar nuevas funcionalidades d
 
 ---
 
-**Desarrollado para Lavandería Exprés.**  
+**Desarrollado para Lavandería Exprés.**
+
 *Tecnología al servicio de una mejor gestión.*

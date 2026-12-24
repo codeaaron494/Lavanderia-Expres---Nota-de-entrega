@@ -31,3 +31,5 @@ note_counter.json
 
 # Logs
 *.log
+
+tests/resultados/
