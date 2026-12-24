@@ -1,6 +1,19 @@
 
+import re
+
 import pymupdf as fitz
 from pathlib import Path
+
+
+PAGE_MARKER_PATTERN = re.compile(
+    r"^---\s*PÁGINA\s+\d+\s*---\s*$",
+    re.MULTILINE
+)
+
+
+def strip_page_markers(text: str) -> str:
+    """Elimina los marcadores de página añadidos por extract_pdf_text."""
+    return PAGE_MARKER_PATTERN.sub("", text)
 
 
 def extract_pdf_text(pdf_path):
@@ -32,9 +45,10 @@ def extract_pdf_text(pdf_path):
 
 def has_extractable_text(pdf_path):
     """
-    Comprueba si el PDF contiene texto seleccionable.
+    Comprueba si el PDF contiene texto seleccionable real,
+    ignorando los encabezados de página generados por el lector.
     """
 
     text = extract_pdf_text(pdf_path)
 
-    return bool(text.strip())
+    return bool(strip_page_markers(text).strip())

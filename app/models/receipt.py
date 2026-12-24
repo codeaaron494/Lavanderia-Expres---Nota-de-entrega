@@ -19,7 +19,7 @@ class ReceiptItem:
         """Identifica servicios de lavado al peso."""
         return (
             self.code.upper() == "LAVKG"
-            or self.unit.upper() in {"KILOGRAMO", "KG"}
+            or self.unit.upper() in {"KILOGRAMO", "KILOGRAMOS", "KG", "KGM"}
         )
 
 

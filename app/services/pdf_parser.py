@@ -5,10 +5,17 @@ from decimal import Decimal
 from app.models.receipt import Receipt, ReceiptItem
 
 
-NUMBER_PATTERN = re.compile(r"^\d+(?:,\d{3})*\.\d{2}$")
+NUMBER_PATTERN = re.compile(r"^\d+(?:,\d{3})*(?:\.\d{1,4})?$")
 
 UNIT_PATTERN = re.compile(
-    r"^(UNIDAD|KILOGRAMO|KILOGRAMOS|KG|UND)$",
+    r"^(UNIDAD|UNIDADES|UND|UNI|NIU|ZZ|KILOGRAMO|KILOGRAMOS|KG|KGM|SERVICIO|DOCENA|DOC|PAR|METRO|METROS|MTR|LITRO|LITROS|LTR)$",
+    re.IGNORECASE
+)
+
+PAGE_MARKER_LINE_PATTERN = re.compile(r"^---\s*PÁGINA\s+\d+\s*---$")
+
+TABLE_END_PATTERN = re.compile(
+    r"^(Otros Cargos\s*:|Sub\s*Total\s+Ventas\s*:|Op\.\s*(?:Gravadas|Exoneradas|Inafectas)\s*:|Importe Total\s*:)",
     re.IGNORECASE
 )
 
@@ -21,13 +28,22 @@ KNOWN_CODES = {
 }
 
 
+def parse_decimal(value: str) -> Decimal:
+    """Convierte texto numérico con posibles comas de miles a Decimal."""
+    return Decimal(str(value).replace(",", "").strip())
+
+
 def clean_lines(text):
-    """Elimina líneas vacías y espacios innecesarios."""
-    return [
-        line.strip()
-        for line in text.splitlines()
-        if line.strip()
-    ]
+    """Elimina líneas vacías, marcadores de página y espacios innecesarios."""
+    cleaned = []
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if PAGE_MARKER_LINE_PATTERN.fullmatch(stripped):
+            continue
+        cleaned.append(stripped)
+    return cleaned
 
 
 def is_quantity_start(lines, index):
@@ -68,7 +84,7 @@ def parse_item_chunk(chunk):
     # Cantidad y unidad
     first_parts = chunk[0].split()
 
-    quantity = Decimal(first_parts[0])
+    quantity = parse_decimal(first_parts[0])
 
     if len(first_parts) == 2:
         unit = first_parts[1].upper()
@@ -91,8 +107,8 @@ def parse_item_chunk(chunk):
             f"No se pudieron identificar los importes: {chunk}"
         )
 
-    unit_price = Decimal(values[0])
-    amount = Decimal(values[2])
+    unit_price = parse_decimal(values[0])
+    amount = parse_decimal(values[2])
 
     # El descuento se reconoce, pero no se muestra.
     description_lines = chunk[body_start:-3]
@@ -176,7 +192,7 @@ def extract_items(text):
 
     for line in lines[header_index + 1:]:
 
-        if re.match(r"^Otros Cargos\s*:", line, re.IGNORECASE):
+        if TABLE_END_PATTERN.match(line):
             break
 
         table_lines.append(line)
@@ -228,7 +244,7 @@ def extract_receipt_data(text: str, source_file: str = "") -> Receipt:
         return match.group(1).strip()
 
     receipt_number = find_value(
-        r"\b(EB\d{2}-\d+)\b",
+        r"\b((?:EB\d{2}|B[A-Z0-9]\d{2})-\d+)\b",
         "Número de boleta"
     )
 
@@ -254,7 +270,7 @@ def extract_receipt_data(text: str, source_file: str = "") -> Receipt:
     )
 
     rounding = (
-        Decimal(rounding_match.group(1).replace(",", ""))
+        parse_decimal(rounding_match.group(1))
         if rounding_match
         else Decimal("0.00")
     )
@@ -265,7 +281,7 @@ def extract_receipt_data(text: str, source_file: str = "") -> Receipt:
         receipt_number=receipt_number,
         issue_date=issue_date,
         customer_name=customer_name,
-        total=Decimal(total_text.replace(",", "")),
+        total=parse_decimal(total_text),
         rounding=rounding,
         items=items,
         source_file=source_file

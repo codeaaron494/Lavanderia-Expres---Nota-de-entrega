@@ -1,10 +1,7 @@
 
 from pathlib import Path
 from decimal import Decimal
-from datetime import datetime
-import json
 import re
-import unicodedata
 
 from PySide6.QtWidgets import (
     QWidget,
@@ -19,8 +16,9 @@ from PySide6.QtWidgets import (
     QHeaderView,
     QDialog,
     QTextEdit,
+    QMenu,
 )
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices
 
 from app.config.paths import (
@@ -28,14 +26,29 @@ from app.config.paths import (
     DEFAULT_EXPORT_DIR,
     ensure_export_dir,
 )
-from app.services.pdf_reader import extract_pdf_text
+from app.services.pdf_reader import extract_pdf_text, strip_page_markers
 from app.services.pdf_parser import extract_receipt_data
-from app.services.pdf_generator import generate_delivery_note
+from app.services.pdf_generator import generate_delivery_note, resolve_logo_path
+from app.services.storage import (
+    AppSettings,
+    DEFAULT_DUPLICATE_POLICY,
+    DEFAULT_FILENAME_TEMPLATE,
+    ReceiptStore,
+    build_output_filename as storage_build_output_filename,
+    format_date_for_filename as storage_format_date_for_filename,
+    load_json_object,
+    normalize_receipt_key,
+    resolve_suffixed_path,
+    sanitize_filename as storage_sanitize_filename,
+    write_json_atomic,
+)
 
 
 class ImportView(QWidget):
 
-    def __init__(self):
+    records_changed = Signal()
+
+    def __init__(self, settings=None, receipt_store=None):
         super().__init__()
 
         # Archivos PDF seleccionados
@@ -47,12 +60,24 @@ class ImportView(QWidget):
         # Resultado de validación de cada boleta
         self.receipt_validity = {}
 
-        # Ruta del logo
-        self.logo_path = (
-            Path(__file__).resolve().parents[2]
-            / "app"
-            / "resources"
-            / "logo_lavanderia.webp"
+        # Archivos marcados como duplicados dentro de la lista actual
+        self.duplicate_files = set()
+
+        # Ruta del logo (compatible con PyInstaller / sys._MEIPASS)
+        self.logo_path = resolve_logo_path()
+
+        # Configuración y registro persistente local
+        self.export_dir = DEFAULT_EXPORT_DIR
+        self.duplicate_policy = DEFAULT_DUPLICATE_POLICY
+        self.filename_template = DEFAULT_FILENAME_TEMPLATE
+        self.apply_settings(settings or AppSettings.default())
+
+        self.receipt_store = (
+            receipt_store
+            if receipt_store is not None
+            else ReceiptStore(
+                DEFAULT_EXPORT_DIR.parent / "processed_receipts.json"
+            )
         )
 
         # Archivo que conserva el correlativo NE
@@ -135,6 +160,25 @@ class ImportView(QWidget):
         """)
         self.clear_button.clicked.connect(self.clear_files)
 
+        # Botón quitar fila seleccionada
+        self.remove_button = QPushButton("Quitar seleccionada")
+        self.remove_button.setCursor(
+            Qt.CursorShape.PointingHandCursor
+        )
+        self.remove_button.setStyleSheet("""
+            QPushButton {
+                background-color: #EDF1F5;
+                color: #425466;
+                padding: 12px 16px;
+                border-radius: 8px;
+            }
+
+            QPushButton:hover {
+                background-color: #DCE3EA;
+            }
+        """)
+        self.remove_button.clicked.connect(self.remove_selected_rows)
+
         # Botón comprobar lectura
         self.read_button = QPushButton("Comprobar lectura")
         self.read_button.setCursor(
@@ -180,6 +224,7 @@ class ImportView(QWidget):
         )
 
         buttons_layout.addWidget(self.import_button)
+        buttons_layout.addWidget(self.remove_button)
         buttons_layout.addWidget(self.clear_button)
         buttons_layout.addStretch()
         buttons_layout.addWidget(self.read_button)
@@ -222,6 +267,13 @@ class ImportView(QWidget):
 
         self.table.cellDoubleClicked.connect(
             self.show_selected_receipt
+        )
+
+        self.table.setContextMenuPolicy(
+            Qt.ContextMenuPolicy.CustomContextMenu
+        )
+        self.table.customContextMenuRequested.connect(
+            self.show_table_context_menu
         )
 
         self.table.setStyleSheet("""
@@ -268,6 +320,9 @@ class ImportView(QWidget):
             return
 
         results = []
+        seen_receipt_numbers = {}
+        store_changed = False
+        self.duplicate_files.clear()
 
         for index, pdf_path in enumerate(self.pdf_files):
 
@@ -281,7 +336,7 @@ class ImportView(QWidget):
                 # 1. Extraer texto del PDF
                 extracted_text = extract_pdf_text(pdf_path)
 
-                if not extracted_text.strip():
+                if not strip_page_markers(extracted_text).strip():
                     raise ValueError(
                         "El PDF no contiene texto detectable."
                     )
@@ -292,7 +347,7 @@ class ImportView(QWidget):
                     source_file=file_key
                 )
 
-                # 3. Guardar la boleta procesada
+                # 3. Guardar la boleta procesada en memoria
                 self.receipts[file_key] = receipt
 
                 # 4. Calcular subtotal
@@ -313,13 +368,43 @@ class ImportView(QWidget):
                     and subtotal + receipt.rounding == receipt.total
                 )
 
-                self.receipt_validity[file_key] = amounts_valid
-
-                status = (
-                    "Procesada correctamente"
-                    if amounts_valid
-                    else "Revisar importes"
+                # 6. Detectar duplicados por comprobante en la lista actual
+                receipt_key = normalize_receipt_key(receipt.receipt_number)
+                duplicate_of = seen_receipt_numbers.get(receipt_key)
+                existing_record = self.receipt_store.get_record(
+                    receipt.receipt_number
                 )
+                already_exported_note = ""
+                if (
+                    existing_record
+                    and existing_record.get("status") == "exportada"
+                    and existing_record.get("note_number")
+                ):
+                    already_exported_note = str(existing_record["note_number"])
+
+                if duplicate_of is not None:
+                    self.duplicate_files.add(file_key)
+                    self.receipt_validity[file_key] = False
+                    status = "Duplicada en lista"
+                else:
+                    seen_receipt_numbers[receipt_key] = pdf_path.name
+                    self.receipt_validity[file_key] = amounts_valid
+                    if not amounts_valid:
+                        status = "Revisar importes"
+                    elif already_exported_note:
+                        status = f"Ya exportada ({already_exported_note})"
+                    else:
+                        status = "Procesada correctamente"
+
+                    try:
+                        self.receipt_store.upsert_processed(
+                            receipt,
+                            amounts_valid,
+                            source_file=file_key,
+                        )
+                        store_changed = True
+                    except OSError:
+                        pass
 
                 self.table.setItem(
                     index,
@@ -327,7 +412,7 @@ class ImportView(QWidget):
                     QTableWidgetItem(status)
                 )
 
-                # 6. Preparar información de la boleta
+                # 7. Preparar información de la boleta
                 report = [
                     f"BOLETA: {receipt.receipt_number}",
                     f"CLIENTE: {receipt.customer_name}",
@@ -346,6 +431,13 @@ class ImportView(QWidget):
                         ""
                     ])
 
+                if duplicate_of is not None:
+                    validation_text = f"DUPLICADA (mismo comprobante que {duplicate_of})"
+                elif amounts_valid:
+                    validation_text = "Correcta"
+                else:
+                    validation_text = "REQUIERE REVISIÓN"
+
                 report.extend([
                     f"Subtotal: S/ {subtotal:.2f}",
                     f"Redondeo: S/ {receipt.rounding:.2f}",
@@ -354,10 +446,15 @@ class ImportView(QWidget):
                         "Lavado al kilo: "
                         f"{'Sí' if receipt.has_weight_service else 'No'}"
                     ),
-                    (
-                        "Validación: "
-                        f"{'Correcta' if amounts_valid else 'REQUIERE REVISIÓN'}"
-                    ),
+                    f"Validación: {validation_text}",
+                ])
+
+                if already_exported_note:
+                    report.append(
+                        f"Registro previo: ya exportada como {already_exported_note}"
+                    )
+
+                report.extend([
                     "",
                     "=" * 60,
                     ""
@@ -383,6 +480,9 @@ class ImportView(QWidget):
                     f"ERROR: {error}\n"
                     f"\n{'=' * 60}\n"
                 )
+
+        if store_changed:
+            self.records_changed.emit()
 
         # 7. Mostrar resultados
         dialog = QDialog(self)
@@ -548,11 +648,25 @@ class ImportView(QWidget):
             if file_key not in self.receipts:
                 status = "Pendiente de lectura"
 
-            elif self.receipt_validity.get(file_key, False):
-                status = "Procesada correctamente"
+            elif file_key in self.duplicate_files:
+                status = "Duplicada en lista"
+
+            elif not self.receipt_validity.get(file_key, False):
+                status = "Revisar importes"
 
             else:
-                status = "Revisar importes"
+                receipt = self.receipts[file_key]
+                existing_record = self.receipt_store.get_record(
+                    receipt.receipt_number
+                )
+                if (
+                    existing_record
+                    and existing_record.get("status") == "exportada"
+                    and existing_record.get("note_number")
+                ):
+                    status = f"Ya exportada ({existing_record['note_number']})"
+                else:
+                    status = "Procesada correctamente"
 
             self.table.setItem(
                 index,
@@ -568,20 +682,34 @@ class ImportView(QWidget):
     # CORRELATIVO DE NOTAS DE ENTREGA
     # ---------------------------------------------------------
 
+    def _max_recorded_note_number(self) -> int:
+        max_number = 0
+        pattern = re.compile(r"^NE-(\d+)$", re.IGNORECASE)
+        for record in self.receipt_store.list_records():
+            match = pattern.fullmatch(str(record.get("note_number", "")).strip())
+            if match:
+                value = int(match.group(1))
+                if value > max_number:
+                    max_number = value
+        return max_number
+
     def get_next_note_number(self):
 
         if not self.counter_path.exists():
-            last_number = 0
+            last_number = self._max_recorded_note_number()
 
         else:
-            with open(
-                self.counter_path,
-                "r",
-                encoding="utf-8"
-            ) as file:
+            data, warning = load_json_object(self.counter_path)
+            if data is None or warning:
+                last_number = self._max_recorded_note_number()
+            else:
+                try:
+                    last_number = int(data.get("last_number", 0))
+                except (ValueError, TypeError):
+                    last_number = self._max_recorded_note_number()
 
-                data = json.load(file)
-                last_number = int(data.get("last_number", 0))
+                if last_number < 0:
+                    last_number = self._max_recorded_note_number()
 
         next_number = last_number + 1
 
@@ -589,26 +717,12 @@ class ImportView(QWidget):
 
     def save_note_number(self, number):
 
-        self.counter_path.parent.mkdir(
-            parents=True,
-            exist_ok=True
-        )
-
         data = {
-            "last_number": number
+            "last_number": int(number)
         }
 
-        with open(
-            self.counter_path,
-            "w",
-            encoding="utf-8"
-        ) as file:
-
-            json.dump(
-                data,
-                file,
-                indent=4
-            )
+        # Escritura atómica con respaldo .bak si note_counter.json estaba corrupto
+        write_json_atomic(self.counter_path, data, backup_if_corrupt=True)
 
     # ---------------------------------------------------------
     # PREPARAR NOMBRES DE ARCHIVO
@@ -617,68 +731,41 @@ class ImportView(QWidget):
     @staticmethod
     def sanitize_filename(value):
 
-        value = unicodedata.normalize(
-            "NFKD",
-            str(value)
-        )
-
-        value = "".join(
-            character
-            for character in value
-            if not unicodedata.combining(character)
-        )
-
-        value = value.upper()
-        value = re.sub(r"[^A-Z0-9_-]+", "_", value)
-        value = re.sub(r"_+", "_", value)
-
-        return value.strip("_")
+        return storage_sanitize_filename(value)
 
     @staticmethod
     def format_date_for_filename(issue_date):
 
-        date_formats = [
-            "%d/%m/%Y",
-            "%Y-%m-%d",
-            "%d-%m-%Y"
-        ]
+        return storage_format_date_for_filename(issue_date)
 
-        for date_format in date_formats:
+    def build_output_filename(self, receipt, note_number=""):
 
-            try:
-                parsed_date = datetime.strptime(
-                    issue_date,
-                    date_format
-                )
-
-                return parsed_date.strftime("%Y-%m-%d")
-
-            except ValueError:
-                continue
-
-        return ImportView.sanitize_filename(issue_date)
-
-    def build_output_filename(self, receipt):
-
-        customer = self.sanitize_filename(
-            receipt.customer_name
+        return storage_build_output_filename(
+            receipt,
+            template=self.filename_template,
+            note_number=note_number,
         )
 
-        issue_date = self.format_date_for_filename(
-            receipt.issue_date
-        )
+    def apply_settings(self, settings):
 
-        receipt_number = self.sanitize_filename(
-            receipt.receipt_number
-        )
+        self.export_dir = Path(settings.export_dir)
+        self.duplicate_policy = settings.duplicate_policy
+        self.filename_template = settings.filename_template
 
-        filename = (
-            f"NE_{customer}_"
-            f"{issue_date}_"
-            f"{receipt_number}.pdf"
-        )
+    def set_export_dir(self, directory):
 
-        return filename
+        self.export_dir = Path(directory)
+
+    def _prepare_export_dir(self):
+
+        if self.export_dir == DEFAULT_EXPORT_DIR:
+            return ensure_export_dir()
+
+        self.export_dir.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+        return self.export_dir
 
     # ---------------------------------------------------------
     # GENERAR NOTAS DE ENTREGA
@@ -720,7 +807,7 @@ class ImportView(QWidget):
 
             else:
                 selected_receipts.append(
-                    (pdf_path, receipt)
+                    (row, pdf_path, receipt)
                 )
 
         if invalid_files:
@@ -741,6 +828,7 @@ class ImportView(QWidget):
             return
 
         # 3. Verificar recursos necesarios
+        self.logo_path = resolve_logo_path(self.logo_path)
         if not self.logo_path.exists():
 
             QMessageBox.critical(
@@ -752,7 +840,7 @@ class ImportView(QWidget):
             return
 
         try:
-            export_dir = ensure_export_dir()
+            export_dir = self._prepare_export_dir()
 
         except Exception as error:
 
@@ -769,22 +857,65 @@ class ImportView(QWidget):
         skipped_files = []
         errors = []
 
-        for pdf_path, receipt in selected_receipts:
+        for row, pdf_path, receipt in selected_receipts:
 
-            filename = self.build_output_filename(receipt)
+            existing_record = self.receipt_store.get_record(
+                receipt.receipt_number
+            )
+            previous_note_number = ""
+            if existing_record and existing_record.get("note_number"):
+                previous_note_number = str(
+                    existing_record.get("note_number", "")
+                ).strip()
+
+            # Regla de negocio: en overwrite, conservar el NE-XXXXXX previo
+            # de la BEV sin consumir un correlativo nuevo.
+            consume_new_counter = True
+            number = None
+
+            if self.duplicate_policy == "overwrite" and previous_note_number:
+                note_number = previous_note_number
+                consume_new_counter = False
+            else:
+                try:
+                    number, note_number = self.get_next_note_number()
+                except Exception as error:
+                    errors.append(
+                        f"{pdf_path.name}: no se pudo obtener el correlativo ({error})"
+                    )
+                    continue
+
+            filename = self.build_output_filename(
+                receipt,
+                note_number=note_number,
+            )
             output_path = export_dir / filename
 
-            # Evitar sobrescribir notas existentes
-            if output_path.exists():
+            # Aplicar política de duplicados configurada
+            if self.duplicate_policy == "skip":
+                if output_path.exists():
+                    skipped_files.append(
+                        f"{filename} (ya existe)"
+                    )
+                    continue
 
-                skipped_files.append(
-                    f"{filename} (ya existe)"
-                )
-                continue
+                if (
+                    existing_record
+                    and existing_record.get("status") == "exportada"
+                ):
+                    linked_path = str(existing_record.get("note_path", "")).strip()
+                    if linked_path and Path(linked_path).exists():
+                        skipped_files.append(
+                            f"{receipt.receipt_number} "
+                            f"(ya exportada como {existing_record.get('note_number', '')})"
+                        )
+                        continue
+
+            elif self.duplicate_policy == "suffix" and output_path.exists():
+                output_path = resolve_suffixed_path(output_path)
+                filename = output_path.name
 
             try:
-                number, note_number = self.get_next_note_number()
-
                 generate_delivery_note(
                     receipt=receipt,
                     output_path=output_path,
@@ -792,9 +923,29 @@ class ImportView(QWidget):
                     note_number=note_number
                 )
 
-                # Guardar el correlativo solo después
-                # de generar correctamente el documento
-                self.save_note_number(number)
+                # Guardar el correlativo solo si se consumió uno nuevo
+                # y después de generar correctamente el documento
+                if consume_new_counter and number is not None:
+                    self.save_note_number(number)
+
+                # Registrar vínculo persistente con la nota generada
+                try:
+                    self.receipt_store.mark_exported(
+                        receipt=receipt,
+                        note_number=note_number,
+                        note_path=output_path,
+                        source_file=str(pdf_path),
+                    )
+                except OSError as store_error:
+                    errors.append(
+                        f"{pdf_path.name}: nota creada pero no se actualizó el registro ({store_error})"
+                    )
+
+                self.table.setItem(
+                    row,
+                    2,
+                    QTableWidgetItem(f"Exportada ({note_number})")
+                )
 
                 generated_files.append(
                     (filename, note_number)
@@ -805,6 +956,9 @@ class ImportView(QWidget):
                 errors.append(
                     f"{pdf_path.name}: {error}"
                 )
+
+        if generated_files:
+            self.records_changed.emit()
 
         # 5. Mostrar resultado con ventana mejorada
         self.show_generation_result(
@@ -970,6 +1124,101 @@ class ImportView(QWidget):
             )
 
     # ---------------------------------------------------------
+    # QUITAR FILAS Y MENÚ CONTEXTUAL
+    # ---------------------------------------------------------
+
+    def remove_selected_rows(self):
+
+        selected_rows = sorted(
+            {
+                index.row()
+                for index in self.table.selectionModel().selectedRows()
+            },
+            reverse=True
+        )
+
+        if not selected_rows:
+            QMessageBox.warning(
+                self,
+                "Sin filas seleccionadas",
+                "Selecciona una o varias filas de la tabla "
+                "para quitarlas de la lista."
+            )
+            return
+
+        for row in selected_rows:
+            if 0 <= row < len(self.pdf_files):
+                removed_path = self.pdf_files.pop(row)
+                file_key = str(removed_path)
+                self.receipts.pop(file_key, None)
+                self.receipt_validity.pop(file_key, None)
+                self.duplicate_files.discard(file_key)
+
+        self.update_table()
+
+    def show_table_context_menu(self, position):
+
+        item = self.table.itemAt(position)
+
+        if item is None:
+            return
+
+        row = item.row()
+
+        selected_rows = {
+            index.row()
+            for index in self.table.selectionModel().selectedRows()
+        }
+
+        if row not in selected_rows:
+            self.table.selectRow(row)
+            selected_rows = {row}
+
+        pdf_path = self.pdf_files[row]
+        file_key = str(pdf_path)
+
+        menu = QMenu(self)
+
+        detail_action = menu.addAction("Ver detalle de la boleta")
+        detail_action.setEnabled(file_key in self.receipts)
+
+        open_location_action = menu.addAction(
+            "Abrir ubicación del archivo"
+        )
+        open_location_action.setEnabled(pdf_path.parent.exists())
+
+        menu.addSeparator()
+
+        generate_action = menu.addAction(
+            "Generar nota(s) de entrega"
+        )
+
+        remove_label = (
+            "Quitar filas seleccionadas"
+            if len(selected_rows) > 1
+            else "Quitar fila seleccionada"
+        )
+        remove_action = menu.addAction(remove_label)
+
+        chosen_action = menu.exec(
+            self.table.viewport().mapToGlobal(position)
+        )
+
+        if chosen_action == detail_action:
+            self.show_selected_receipt(row, 0)
+
+        elif chosen_action == open_location_action:
+            QDesktopServices.openUrl(
+                QUrl.fromLocalFile(str(pdf_path.parent))
+            )
+
+        elif chosen_action == generate_action:
+            self.generate_notes()
+
+        elif chosen_action == remove_action:
+            self.remove_selected_rows()
+
+    # ---------------------------------------------------------
     # LIMPIAR LISTA
     # ---------------------------------------------------------
 
@@ -978,5 +1227,6 @@ class ImportView(QWidget):
         self.pdf_files.clear()
         self.receipts.clear()
         self.receipt_validity.clear()
+        self.duplicate_files.clear()
 
         self.update_table()
